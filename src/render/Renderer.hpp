@@ -109,6 +109,17 @@ namespace Render {
             RT_VK = 2,
         };
 
+        enum eRenderLayers : uint8_t {
+            RL_NONE   = 0,
+            RL_BOTTOM = 1 << 0, // everything below regular windows + pre blur
+            RL_NORMAL = 1 << 1, // regular windows
+            RL_TOP    = 1 << 2, // everything above regular windows
+
+            RL_ALL     = RL_BOTTOM | RL_NORMAL | RL_TOP,
+            RL_PRIMARY = RL_BOTTOM | RL_NORMAL,
+            RL_OVERLAY = RL_TOP,
+        };
+
         virtual eType                   type() = 0;
         WP<Render::GL::CHyprOpenGLImpl> glBackend();
 
@@ -305,7 +316,7 @@ namespace Render {
 
         // old private:
         void arrangeLayerArray(PHLMONITOR, const std::vector<PHLLSREF>&, bool, CBox*);
-        void renderWorkspace(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& now, const CBox& geometry);
+        void renderWorkspace(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& now, const CBox& geometry, eRenderLayers layers = RL_ALL);
         void renderWorkspace(CRenderContext& ctx, PHLWORKSPACE workspace, const Time::steady_tp& now, eSceneMode mode);
         void renderIME(CRenderContext& ctx, PHLMONITOR pMonitor, const Time::steady_tp& now, const CBox& geometry);
         void renderWorkspaceWindowsFullscreen(CRenderContext& ctx, PHLMONITOR, PHLWORKSPACE,
@@ -315,9 +326,9 @@ namespace Render {
                                     const Time::steady_tp&); // renders workspace windows (no fullscreen) (tiled, floating, pinned, but no special)
         void renderWorkspaceWindows(CRenderContext& ctx, PHLMONITOR, PHLWORKSPACE, const Time::steady_tp&, eSceneMode);
         void renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& now, const Vector2D& translate = {0, 0},
-                                          const float& scale = 1.f);
+                                          const float& scale = 1.f, eRenderLayers layers = RL_ALL);
         void renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& now, eSceneMode mode,
-                                          const Vector2D& translate = {0, 0}, const float& scale = 1.f);
+                                          const Vector2D& translate = {0, 0}, const float& scale = 1.f, eRenderLayers layers = RL_ALL);
         void renderWindow(CRenderContext& ctx, PHLWINDOW, PHLMONITOR, const SWindowRenderPresentation&, const Time::steady_tp&, bool, eRenderPassMode, bool ignorePosition = false,
                           bool standalone = false);
         void renderLayer(CRenderContext& ctx, PHLLS, PHLMONITOR, const Time::steady_tp&, bool popups = false, bool lockscreen = false, bool workspaceScene = false);
