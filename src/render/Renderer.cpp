@@ -342,6 +342,11 @@ bool IHyprRenderer::shouldRenderMonitor(PHLMONITOR monitor) {
     return true;
 }
 
+bool IHyprRenderer::shouldUseOverlay(PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace) {
+    static auto POVER = CConfigValue<Config::INTEGER>("render:use_overlay_plane");
+    return *POVER;
+}
+
 bool IHyprRenderer::shouldRenderWindowInScene(PHLWINDOW window, PHLMONITOR monitor, PHLWORKSPACE workspace, eSceneMode mode) {
     if (mode == eSceneMode::MONITOR)
         return sceneSelectsWindow(mode, {.monitorVisible = shouldRenderWindow(window, monitor)});
