@@ -1281,103 +1281,109 @@ void IHyprRenderer::renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR
     }
 
     const auto SHELL_WORKSPACE = mode == eSceneMode::MONITOR ? nullptr : pWorkspace;
-    if LIKELY (sceneIncludesShell(mode) && !*PXPMODE) {
-        renderMonitorBackground(ctx, pMonitor, time, SHELL_WORKSPACE, mode);
+    if (layers & RL_BOTTOM) {
+        if LIKELY (sceneIncludesShell(mode) && !*PXPMODE) {
+            renderMonitorBackground(ctx, pMonitor, time, SHELL_WORKSPACE, mode);
 
-        Event::bus()->m_events.render.stage.emit({RENDER_POST_WALLPAPER, pMonitor, ctx});
+            Event::bus()->m_events.render.stage.emit({RENDER_POST_WALLPAPER, pMonitor, ctx});
 
-        for (auto const& ls : pMonitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM]) {
-            renderLayer(ctx, ls.lock(), pMonitor, time, false, false, mode != eSceneMode::MONITOR);
+            for (auto const& ls : pMonitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM]) {
+                renderLayer(ctx, ls.lock(), pMonitor, time, false, false, mode != eSceneMode::MONITOR);
+            }
+            renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_LAYER_BOTTOM, SHELL_WORKSPACE, mode);
         }
-        renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_LAYER_BOTTOM, SHELL_WORKSPACE, mode);
+
+        // pre window pass
+        if (preBlurQueued(ctx))
+            addPassElement(ctx, makeUnique<CPreBlurElement>());
     }
 
-    // pre window pass
-    if (preBlurQueued(ctx))
-        addPassElement(ctx, makeUnique<CPreBlurElement>());
-
-    if UNLIKELY /* subjective? */ (Fullscreen::controller()->getPresentedFullscreenWindow(pWorkspace))
-        renderWorkspaceWindowsFullscreen(ctx, pMonitor, pWorkspace, time, mode);
-    else
-        renderWorkspaceWindows(ctx, pMonitor, pWorkspace, time, mode);
-
-    // and then special
-    if UNLIKELY (mode == eSceneMode::MONITOR && pMonitor->m_specialDim->value() != 0.F) {
-        CRectPassElement::SRectData data;
-        data.box   = {translate.x, translate.y, pMonitor->m_transformedSize.x * scale, pMonitor->m_transformedSize.y * scale};
-        data.color = CHyprColor(0, 0, 0, pMonitor->m_specialDim->value());
-
-        addPassElement(ctx, makeUnique<CRectPassElement>(data));
+    if (layers & RL_NORMAL) {
+        if UNLIKELY /* subjective? */ (Fullscreen::controller()->getPresentedFullscreenWindow(pWorkspace))
+            renderWorkspaceWindowsFullscreen(ctx, pMonitor, pWorkspace, time, mode);
+        else
+            renderWorkspaceWindows(ctx, pMonitor, pWorkspace, time, mode);
     }
 
-    if UNLIKELY (mode == eSceneMode::MONITOR && pMonitor->m_specialBlur->value() != 0.F) {
-        CRectPassElement::SRectData data;
-        data.box   = {translate.x, translate.y, pMonitor->m_transformedSize.x * scale, pMonitor->m_transformedSize.y * scale};
-        data.color = CHyprColor(0, 0, 0, 0);
-        data.blur  = true;
-        data.blurA = pMonitor->m_specialBlur->value();
+    if (layers & RL_TOP) {
+        // and then special
+        if UNLIKELY (mode == eSceneMode::MONITOR && pMonitor->m_specialDim->value() != 0.F) {
+            CRectPassElement::SRectData data;
+            data.box   = {translate.x, translate.y, pMonitor->m_transformedSize.x * scale, pMonitor->m_transformedSize.y * scale};
+            data.color = CHyprColor(0, 0, 0, pMonitor->m_specialDim->value());
 
-        addPassElement(ctx, makeUnique<CRectPassElement>(data));
-    }
+            addPassElement(ctx, makeUnique<CRectPassElement>(data));
+        }
 
-    // special
-    if (mode == eSceneMode::MONITOR) {
-        for (auto const& ws : State::Workspace::state()->workspaces()) {
-            if (!ws || ws->m_alpha->value() <= 0.F || ws->type() != Workspace::eWorkspaceType::SPECIAL || ws->m_monitor != pMonitor)
+        if UNLIKELY (mode == eSceneMode::MONITOR && pMonitor->m_specialBlur->value() != 0.F) {
+            CRectPassElement::SRectData data;
+            data.box   = {translate.x, translate.y, pMonitor->m_transformedSize.x * scale, pMonitor->m_transformedSize.y * scale};
+            data.color = CHyprColor(0, 0, 0, 0);
+            data.blur  = true;
+            data.blurA = pMonitor->m_specialBlur->value();
+
+            addPassElement(ctx, makeUnique<CRectPassElement>(data));
+        }
+
+        // special
+        if (mode == eSceneMode::MONITOR) {
+            for (auto const& ws : State::Workspace::state()->workspaces()) {
+                if (!ws || ws->m_alpha->value() <= 0.F || ws->type() != Workspace::eWorkspaceType::SPECIAL || ws->m_monitor != pMonitor)
+                    continue;
+
+                if (Fullscreen::controller()->getPresentedFullscreenWindow(ws.lock()))
+                    renderWorkspaceWindowsFullscreen(ctx, pMonitor, ws.lock(), time, mode);
+                else
+                    renderWorkspaceWindows(ctx, pMonitor, ws.lock(), time, mode);
+            }
+        }
+
+        // pinned always above
+        for (auto const& w : Desktop::windowState()->windows()) {
+            if (w->isHidden() && !w->mapped())
                 continue;
 
-            if (Fullscreen::controller()->getPresentedFullscreenWindow(ws.lock()))
-                renderWorkspaceWindowsFullscreen(ctx, pMonitor, ws.lock(), time, mode);
-            else
-                renderWorkspaceWindows(ctx, pMonitor, ws.lock(), time, mode);
+            if (!(w->m_state & WINDOW_STATE_PINNED) || !w->isFloating())
+                continue;
+
+            if (!shouldRenderWindowInScene(w, pMonitor, pWorkspace, mode))
+                continue;
+
+            // render the bad boy
+            renderWindow(ctx, w, pMonitor, w->presentation().renderPresentation(mode), time, true, RENDER_PASS_ALL);
         }
-    }
 
-    // pinned always above
-    for (auto const& w : Desktop::windowState()->windows()) {
-        if (w->isHidden() && !w->mapped())
-            continue;
+        if (mode != eSceneMode::MONITOR)
+            renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_WINDOW_PINNED, pWorkspace, mode);
 
-        if (!(w->m_state & WINDOW_STATE_PINNED) || !w->isFloating())
-            continue;
+        Event::bus()->m_events.render.stage.emit({RENDER_POST_WINDOWS, pMonitor, ctx});
 
-        if (!shouldRenderWindowInScene(w, pMonitor, pWorkspace, mode))
-            continue;
-
-        // render the bad boy
-        renderWindow(ctx, w, pMonitor, w->presentation().renderPresentation(mode), time, true, RENDER_PASS_ALL);
-    }
-
-    if (mode != eSceneMode::MONITOR)
-        renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_WINDOW_PINNED, pWorkspace, mode);
-
-    Event::bus()->m_events.render.stage.emit({RENDER_POST_WINDOWS, pMonitor, ctx});
-
-    if (!sceneIncludesShell(mode)) {
-        renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_POPUP, pWorkspace, mode);
-        return;
-    }
-
-    // Render surfaces above windows for monitor
-    for (auto const& ls : pMonitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_TOP]) {
-        renderLayer(ctx, ls.lock(), pMonitor, time, false, false, mode != eSceneMode::MONITOR);
-    }
-    renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_LAYER_TOP, SHELL_WORKSPACE, mode);
-
-    for (auto const& ls : pMonitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY]) {
-        renderLayer(ctx, ls.lock(), pMonitor, time, false, false, mode != eSceneMode::MONITOR);
-    }
-    renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_LAYER_OVERLAY, SHELL_WORKSPACE, mode);
-
-    for (auto const& lsl : pMonitor->m_layerSurfaceLayers) {
-        for (auto const& ls : lsl) {
-            renderLayer(ctx, ls.lock(), pMonitor, time, true, false, mode != eSceneMode::MONITOR);
+        if (!sceneIncludesShell(mode)) {
+            renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_POPUP, pWorkspace, mode);
+            return;
         }
-    }
-    renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_POPUP, SHELL_WORKSPACE, mode);
 
-    if (mode == eSceneMode::MONITOR)
-        renderDragIcon(ctx, pMonitor, time);
+        // Render surfaces above windows for monitor
+        for (auto const& ls : pMonitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_TOP]) {
+            renderLayer(ctx, ls.lock(), pMonitor, time, false, false, mode != eSceneMode::MONITOR);
+        }
+        renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_LAYER_TOP, SHELL_WORKSPACE, mode);
+
+        for (auto const& ls : pMonitor->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY]) {
+            renderLayer(ctx, ls.lock(), pMonitor, time, false, false, mode != eSceneMode::MONITOR);
+        }
+        renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_LAYER_OVERLAY, SHELL_WORKSPACE, mode);
+
+        for (auto const& lsl : pMonitor->m_layerSurfaceLayers) {
+            for (auto const& ls : lsl) {
+                renderLayer(ctx, ls.lock(), pMonitor, time, true, false, mode != eSceneMode::MONITOR);
+            }
+        }
+        renderFadeouts(ctx, pMonitor, Desktop::FADEOUT_PLANE_POPUP, SHELL_WORKSPACE, mode);
+
+        if (mode == eSceneMode::MONITOR)
+            renderDragIcon(ctx, pMonitor, time);
+    }
 }
 
 void IHyprRenderer::renderIME(CRenderContext& ctx, PHLMONITOR pMonitor, const Time::steady_tp& now, const CBox& geometry) {
