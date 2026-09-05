@@ -1937,12 +1937,24 @@ bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMod
     int bufferAge = 0;
 
     if (!buffer) {
-        m_context.m_currentBuffer = pMonitor->m_output->swapchain->next(&bufferAge);
+        if (m_context.m_mode == RENDER_MODE_TO_OVERLAY) {
+            const auto plane = pMonitor->m_output->getOverlayPlane();
+            if (!plane.has_value() || !plane->swapchain) {
+                LOG(Log::ERR, "Failed to acquire overlay swapchain for {}", pMonitor->m_name);
+                return false;
+            }
+            LOG(Log::TRACE, "Got overlay swapchain for {}, plane id={}", pMonitor->m_name, plane->id);
+            pMonitor->m_state.updateSwapchain(plane->swapchain);
+            m_context.m_currentBuffer = plane->swapchain->next(&bufferAge);
+        } else {
+            m_context.m_currentBuffer = pMonitor->m_output->swapchain->next(&bufferAge);
+            m_context.m_swapchainAcquired = true;
+        }
+
         if (!m_context.m_currentBuffer) {
             LOG(Log::ERR, "Failed to acquire swapchain buffer for {}", pMonitor->m_name);
             return false;
         }
-        m_context.m_swapchainAcquired = true;
     } else
         m_context.m_currentBuffer = buffer;
 
@@ -2442,7 +2454,19 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
     if (pMonitor->m_zoomController.shouldDamageEntire(renderOptions.mouseZoomFactor))
         pMonitor->m_damage.damageEntire();
 
-    CRegion                                           damage, finalDamage;
+    CRegion                                           damage, finalDamage, overlayDamage;
+
+    bool                                              usingOverlay = shouldUseOverlay(pMonitor, pMonitor->m_activeWorkspace);
+    if (usingOverlay) {
+        if (!beginRender(pMonitor, overlayDamage, RENDER_MODE_TO_OVERLAY)) {
+            LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
+            usingOverlay = false;
+        }
+        CBox renderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
+        renderWorkspace(m_context, pMonitor, pMonitor->m_activeWorkspace, NOW, renderBox, RL_OVERLAY);
+        endRender();
+    }
+
     std::optional<Monitor::CDamageRing::CTransaction> damageTransaction;
     if (!beginRender(pMonitor, damage, RENDER_MODE_NORMAL, {}, nullptr, false, renderOptions, &damageTransaction)) {
         LOG(Log::ERR, "renderer: couldn't beginRender()!");
@@ -2479,7 +2503,7 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
                      RENDER_PASS_MAIN /* solitary = no popups */);
     else if (!finalDamage.empty()) {
         const bool    IS_MIRROR = pMonitor->isMirror();
-        CMonitorScene scene(pMonitor);
+        CMonitorScene scene(pMonitor, usingOverlay ? RL_PRIMARY : RL_ALL);
         scene.draw(ctx, NOW);
 
         if (IS_MIRROR)
