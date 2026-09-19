@@ -31,6 +31,8 @@
 #include "./gl/blur/Provider.hpp"
 
 #include <cstdint>
+#include <hyprutils/math/Box.hpp>
+#include <hyprutils/math/Region.hpp>
 #include <ranges>
 #include <hyprutils/memory/SharedPtr.hpp>
 #include <hyprutils/memory/UniquePtr.hpp>
@@ -126,7 +128,10 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
     const auto        PMONITOR = m_context.m_data.pMonitor;
     const auto        mode     = m_context.m_mode;
 
-    m_context.m_data.damage = m_context.m_pass.render(m_context, m_context.m_data.damage);
+    if (mode == RENDER_MODE_TO_OVERLAY)
+        m_context.m_pass.render(m_context, CRegion{0, 0, PMONITOR->m_pixelSize.x, PMONITOR->m_pixelSize.y});
+    else
+        m_context.m_data.damage = m_context.m_pass.render(m_context, m_context.m_data.damage);
 
     if (mode != RENDER_MODE_TO_BUFFER_READ_ONLY)
         Render::GL::gl()->end(m_context);
@@ -134,6 +139,25 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
     SRenderResult result{
         .finalDamage = m_context.m_data.damage,
     };
+
+    if (mode == RENDER_MODE_TO_OVERLAY) {
+        const auto plane = PMONITOR->m_output->getOverlayPlane();
+        if (!plane.has_value()) {
+            LOG(Log::ERR, "overlay: no overlay plane for {}", PMONITOR->m_name);
+        } else {
+            LOG(Log::ERR, "overlay enabling {}", plane->index);
+            PMONITOR->m_output->state->setPlaneEnabled(plane->index, true);
+            PMONITOR->m_output->state->setPlaneBuffer(plane->index, m_context.m_currentBuffer);
+            PMONITOR->m_output->state->setPlaneGeometry(plane->index, {0, 0, PMONITOR->m_pixelSize.x, PMONITOR->m_pixelSize.y});
+            PMONITOR->m_output->state->addPlaneDamage(plane->index, {0, 0, PMONITOR->m_pixelSize.x, PMONITOR->m_pixelSize.y});
+        }
+
+        mergeSurfaceBufferUses(m_pendingBufferUses, m_context.m_usedAsyncBuffers);
+        std::exchange(m_pendingBufferUses, {}).clear(); // no fences for the overlay plane, just drop the refs
+        finishRender();
+        finished = true;
+        return result;
+    }
 
     if (mode == RENDER_MODE_NORMAL)
         PMONITOR->m_output->state->setBuffer(m_context.m_currentBuffer);
