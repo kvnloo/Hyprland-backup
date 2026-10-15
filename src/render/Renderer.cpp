@@ -2408,6 +2408,25 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
     if (pMonitor->m_output->state->state().presentationMode != presentationMode)
         pMonitor->m_output->state->setPresentationMode(presentationMode);
 
+    const auto NOW = Time::steadyNow();
+    CRegion    damage, finalDamage;
+
+    bool       usingOverlay = shouldUseOverlay(pMonitor, pMonitor->m_activeWorkspace);
+    if (usingOverlay) {
+        if (!beginRender(pMonitor, damage, RENDER_MODE_TO_OVERLAY)) {
+            LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
+            usingOverlay = false;
+        }
+        CBox renderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
+        renderWorkspace(m_context, pMonitor, pMonitor->m_activeWorkspace, NOW, renderBox, RL_OVERLAY);
+        endRender();
+    } else {
+        const auto& plane = pMonitor->m_output->getOverlayPlane();
+        if (plane.has_value()) {
+            pMonitor->m_output->state->setPlaneEnabled(plane->index, false);
+        }
+    }
+
     if (canAttemptDirectScanout) {
         handleFullscreenSettings(pMonitor);
         if (pMonitor->attemptDirectScanout()) {
@@ -2417,8 +2436,6 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
     }
 
     Event::bus()->m_events.render.pre.emit(pMonitor);
-
-    const auto NOW = Time::steadyNow();
 
     if (!shouldRenderMonitor(pMonitor) && damageBlinkCleanup == 0)
         return;
@@ -2466,24 +2483,6 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
     // has to go through the damage ring, otherwise older buffers will keep the previous zoom
     if (pMonitor->m_zoomController.shouldDamageEntire(renderOptions.mouseZoomFactor))
         pMonitor->m_damage.damageEntire();
-
-    CRegion                                           damage, finalDamage, overlayDamage;
-
-    bool                                              usingOverlay = shouldUseOverlay(pMonitor, pMonitor->m_activeWorkspace);
-    if (usingOverlay) {
-        if (!beginRender(pMonitor, damage, RENDER_MODE_TO_OVERLAY)) {
-            LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
-            usingOverlay = false;
-        }
-        CBox renderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
-        renderWorkspace(m_context, pMonitor, pMonitor->m_activeWorkspace, NOW, renderBox, RL_OVERLAY);
-        endRender();
-    } else {
-        const auto& plane = pMonitor->m_output->getOverlayPlane();
-        if (plane.has_value()) {
-            pMonitor->m_output->state->setPlaneEnabled(plane->index, false);
-        }
-    }
 
     std::optional<Monitor::CDamageRing::CTransaction> damageTransaction;
     if (!beginRender(pMonitor, damage, RENDER_MODE_NORMAL, {}, nullptr, false, renderOptions, &damageTransaction)) {
