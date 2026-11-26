@@ -9,6 +9,7 @@
 #include "../helpers/Die.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 #include <iostream>
 #include <filesystem>
@@ -58,6 +59,18 @@ static std::string getTempRoot() {
 
 static bool isValidHash(std::string_view sv) {
     return std::ranges::all_of(sv, [](const char& c) { return std::isdigit(c) || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'); });
+}
+
+static bool isManagedHeaderPath(const std::filesystem::path& path) {
+    std::error_code rootEc, candEc;
+    const auto      root = std::filesystem::weakly_canonical(DataState::getHeadersPath(), rootEc);
+    const auto      cand = std::filesystem::weakly_canonical(path, candEc);
+    if (rootEc || candEc)
+        return false;
+
+    const auto rootStr = root.string();
+    const auto candStr = cand.string();
+    return candStr == rootStr || candStr.starts_with(rootStr + "/");
 }
 
 CPluginManager::CPluginManager() {
@@ -148,13 +161,6 @@ bool CPluginManager::addNewPluginRepo(const std::string& url, const std::string&
         return false;
     }
 
-    if (!hasDeps()) {
-        std::println(
-            stderr, "\n{}",
-            failureString("Could not clone the plugin repository. Dependencies not satisfied. Hyprpm requires: cmake, cpio, hyprwayland-scanner, pkg-config, git, g++, gcc"));
-        return false;
-    }
-
     if (DataState::pluginRepoExists(SPluginRepoIdentifier::fromUrl(url))) {
         std::println(stderr, "\n{}", failureString("Could not clone the plugin repository. Repository already installed."));
         return false;
@@ -167,7 +173,8 @@ bool CPluginManager::addNewPluginRepo(const std::string& url, const std::string&
                      "Run them at your own risk.\n"
                      "This message will not appear again.");
         GLOBALSTATE.dontWarnInstall = true;
-        DataState::updateGlobalState(GLOBALSTATE);
+        if (!DataState::updateGlobalState(GLOBALSTATE))
+            std::exit(1);
     }
 
     if (GLOBALSTATE.headersAbiCompiled.empty()) {
@@ -376,7 +383,8 @@ bool CPluginManager::addNewPluginRepo(const std::string& url, const std::string&
     for (auto const& p : pManifest->m_plugins) {
         repo.plugins.push_back(SPlugin{p.name, std::format("{}/{}", m_szWorkingPluginDirectory, p.output), false, p.failed});
     }
-    DataState::addNewPluginRepo(repo);
+    if (!DataState::addNewPluginRepo(repo))
+        std::exit(1);
 
     progress.printMessageAbove(successString("installed repository"));
     progress.printMessageAbove(successString("you can now enable the plugin(s) with hyprpm enable"));
@@ -410,7 +418,8 @@ bool CPluginManager::removePluginRepo(const SPluginRepoIdentifier& identifier) {
         return false;
     }
 
-    DataState::removePluginRepo(identifier);
+    if (!DataState::removePluginRepo(identifier))
+        std::exit(1);
 
     return true;
 }
@@ -418,7 +427,7 @@ bool CPluginManager::removePluginRepo(const SPluginRepoIdentifier& identifier) {
 eHeadersErrors CPluginManager::headersValid() {
     const auto HLVER = getHyprlandVersion(false);
 
-    if (!std::filesystem::exists(std::format("{}/share/pkgconfig/hyprland.pc", DataState::getHeadersPath())))
+    if (!m_bSystemHeaders && !std::filesystem::exists(std::format("{}/share/pkgconfig/hyprland.pc", DataState::getHeadersPath())))
         return HEADERS_MISSING;
 
     // find headers commit
@@ -450,13 +459,22 @@ eHeadersErrors CPluginManager::headersValid() {
     if (verHeader.empty())
         return HEADERS_CORRUPTED;
 
+    if (m_bSystemHeaders && isManagedHeaderPath(verHeader))
+        return HEADERS_MANAGED;
+
     // read header
-    std::ifstream ifs(verHeader);
-    if (!ifs.good())
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(verHeader, ec) || ec)
         return HEADERS_CORRUPTED;
 
-    std::string verHeaderContent((std::istreambuf_iterator<char>(ifs)), (std::istreambuf_iterator<char>()));
-    ifs.close();
+    std::string verHeaderContent;
+    try {
+        std::ifstream ifs(verHeader);
+        if (!ifs.good())
+            return HEADERS_CORRUPTED;
+
+        verHeaderContent.assign((std::istreambuf_iterator<char>(ifs)), (std::istreambuf_iterator<char>()));
+    } catch (const std::ios_base::failure&) { return HEADERS_CORRUPTED; }
 
     const auto HASHPOS = verHeaderContent.find("#define GIT_COMMIT_HASH");
 
@@ -492,19 +510,30 @@ eHeadersErrors CPluginManager::headersValid() {
 }
 
 bool CPluginManager::updateHeaders(bool force) {
-    DataState::ensureStateStoreExists();
-
     const auto HLVER = getHyprlandVersion(false);
+
+    if (!std::filesystem::exists(getTempRoot())) {
+        std::filesystem::create_directory(getTempRoot());
+        std::filesystem::permissions(getTempRoot(), std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+    }
+
+    if (m_bSystemHeaders) {
+        const auto CURRENTHEADERS = headersValid();
+        if (CURRENTHEADERS == HEADERS_OK || CURRENTHEADERS == HEADERS_ABI_MISMATCH) {
+            std::println("\n{}", successString("Using system headers."));
+            return true;
+        }
+
+        std::print(stderr, "\n{}", headerError(CURRENTHEADERS));
+        return false;
+    }
 
     if (!hasDeps()) {
         std::println("\n{}", failureString("Could not update. Dependencies not satisfied. Hyprpm requires: cmake, cpio, hyprwayland-scanner, pkg-config, git, g++, gcc"));
         return false;
     }
 
-    if (!std::filesystem::exists(getTempRoot())) {
-        std::filesystem::create_directory(getTempRoot());
-        std::filesystem::permissions(getTempRoot(), std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
-    }
+    DataState::ensureStateStoreExists();
 
     const auto CURRENTHEADERS = headersValid();
 
@@ -661,6 +690,71 @@ bool CPluginManager::updateHeaders(bool force) {
     return true;
 }
 
+static bool backupInstalledRepo(const std::filesystem::path& from, const std::string& backupDir) {
+    std::error_code ec;
+    if (!DataState::containedInDirectory(getTempRoot(), backupDir) || !DataState::containedInDirectory(DataState::getDataStatePath(), from))
+        return false;
+
+    std::filesystem::remove_all(backupDir, ec);
+    if (ec || !std::filesystem::is_directory(from, ec) || ec)
+        return false;
+
+    std::filesystem::copy(from, backupDir, std::filesystem::copy_options::recursive, ec);
+    if (ec || !std::filesystem::is_directory(backupDir, ec) || ec || !std::filesystem::is_regular_file(std::filesystem::path(backupDir) / "state.toml", ec) || ec ||
+        !DataState::containedInDirectory(getTempRoot(), backupDir)) {
+        std::filesystem::remove_all(backupDir, ec);
+        return false;
+    }
+
+    return true;
+}
+
+static bool restoreInstalledRepo(const std::string& name, const std::string& backupDir) {
+    std::error_code ec;
+    if (!DataState::isSafeRepoName(name) || !DataState::containedInDirectory(getTempRoot(), backupDir))
+        return false;
+    if (!std::filesystem::is_directory(backupDir, ec) || ec || !std::filesystem::is_regular_file(std::filesystem::path(backupDir) / "state.toml", ec) || ec)
+        return false;
+
+    const auto dest = DataState::getDataStatePath() / name;
+    if (!DataState::containedInDirectory(DataState::getDataStatePath(), dest))
+        return false;
+
+    if (std::filesystem::exists(dest, ec) && !ec) {
+        if (!NSys::root::removeRecursive(dest.string()))
+            return false;
+    } else if (ec)
+        return false;
+
+    if (!NSys::root::createDirectory(dest.string(), "755"))
+        return false;
+
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(backupDir)) {
+        const auto rel = std::filesystem::relative(entry.path(), backupDir, ec);
+        if (ec)
+            return false;
+
+        const auto target = dest / rel;
+        if (!DataState::containedInDirectory(dest, target))
+            return false;
+
+        if (entry.is_directory(ec)) {
+            if (!NSys::root::createDirectory(target.string(), "755"))
+                return false;
+            continue;
+        }
+
+        if (!entry.is_regular_file(ec))
+            continue;
+
+        const char* mode = entry.path().extension() == ".so" ? "0755" : "644";
+        if (!NSys::root::install(entry.path().string(), target.string(), mode))
+            return false;
+    }
+
+    return true;
+}
+
 bool CPluginManager::updatePlugins(bool forceUpdateAll) {
     const auto HEADERSVALID = headersValid();
 
@@ -669,15 +763,29 @@ bool CPluginManager::updatePlugins(bool forceUpdateAll) {
         return false;
     }
 
-    const auto HLVER = getHyprlandVersion(false);
-    const auto REPOS = DataState::getAllRepositories();
+    const auto HLVER        = getHyprlandVersion(false);
+    const auto REPOS        = DataState::getAllRepositories();
+    const bool sourceChange = DataState::getGlobalState().useSystemHeaders != m_bSystemHeaders;
+
+    struct SStagedRepo {
+        SPluginRepository repo;
+        std::string       dir;
+    };
+    std::vector<SStagedRepo> staged;
 
     if (REPOS.size() < 1) {
         auto GLOBALSTATE               = DataState::getGlobalState();
         GLOBALSTATE.headersAbiCompiled = HLVER.abiHash;
-        DataState::updateGlobalState(GLOBALSTATE);
+        GLOBALSTATE.useSystemHeaders   = m_bSystemHeaders;
+        if (!DataState::updateGlobalState(GLOBALSTATE))
+            std::exit(1);
         std::println("{}", failureString("No repos to update."));
         return true;
+    }
+
+    if (m_bSystemHeaders && !execAndGet("command -v git").contains("/")) {
+        std::println(stderr, "{}", failureString("Missing dependency: git"));
+        return false;
     }
 
     CProgressBar progress;
@@ -702,6 +810,12 @@ bool CPluginManager::updatePlugins(bool forceUpdateAll) {
     };
 
     for (auto const& repo : REPOS) {
+        if (!DataState::isSafeRepoName(repo.name)) {
+            failedRepos.emplace_back(repo.name);
+            std::println(stderr, "\n{}", failureString("invalid repository name"));
+            continue;
+        }
+
         bool update = forceUpdateAll;
 
         progress.m_iSteps++;
@@ -871,8 +985,45 @@ bool CPluginManager::updatePlugins(bool forceUpdateAll) {
                                                  .enabled  = OLDPLUGINIT != repo.plugins.end() ? OLDPLUGINIT->enabled : false,
                                                  .failed   = p.failed});
         }
-        DataState::removePluginRepo(SPluginRepoIdentifier::fromName(newrepo.name));
-        DataState::addNewPluginRepo(newrepo);
+        if (sourceChange) {
+            if (anyPluginFailedToBuild) {
+                failedRepos.emplace_back(repo.name);
+                std::filesystem::remove_all(m_szWorkingPluginDirectory);
+                progress.printMessageAbove(failureString("updated {}, but some plugins failed to build", repo.name));
+                continue;
+            }
+
+            const auto      stageDir = std::format("{}stage-{}", getTempRoot(), repo.name);
+            std::error_code stageEc;
+            if (!DataState::containedInDirectory(getTempRoot(), stageDir)) {
+                failedRepos.emplace_back(repo.name);
+                std::filesystem::remove_all(m_szWorkingPluginDirectory, stageEc);
+                progress.printMessageAbove(failureString("invalid repository path"));
+                continue;
+            }
+
+            std::filesystem::remove_all(stageDir, stageEc);
+            if (!stageEc)
+                std::filesystem::rename(m_szWorkingPluginDirectory, stageDir, stageEc);
+            if (stageEc) {
+                failedRepos.emplace_back(repo.name);
+                std::filesystem::remove_all(m_szWorkingPluginDirectory, stageEc);
+                progress.printMessageAbove(failureString("updated {}, but some plugins failed to build", repo.name));
+                continue;
+            }
+
+            const auto from = m_szWorkingPluginDirectory + "/";
+            const auto to   = stageDir + "/";
+            for (auto& p : newrepo.plugins) {
+                if (p.filename.starts_with(from))
+                    p.filename.replace(0, from.size(), to);
+            }
+            staged.emplace_back(SStagedRepo{.repo = std::move(newrepo), .dir = stageDir});
+            continue;
+        }
+
+        if (!DataState::removePluginRepo(SPluginRepoIdentifier::fromName(newrepo.name)) || !DataState::addNewPluginRepo(newrepo))
+            std::exit(1);
 
         std::filesystem::remove_all(m_szWorkingPluginDirectory);
 
@@ -892,14 +1043,126 @@ bool CPluginManager::updatePlugins(bool forceUpdateAll) {
         progress.printMessageAbove(successString("updated {}", repo.name));
     }
 
+    struct SRepoBackup {
+        std::string name;
+        std::string dir;
+    };
+    std::vector<SRepoBackup> backups;
+
+    const auto               removeTemp = [](const std::filesystem::path& path) {
+        std::error_code ec;
+        if (!DataState::containedInDirectory(getTempRoot(), path)) {
+            std::println(stderr, "\n{}", failureString("refusing to remove {}", path.string()));
+            return;
+        }
+
+        std::filesystem::remove_all(path, ec);
+        if (ec)
+            std::println(stderr, "\n{}", failureString("failed to remove {}: {}", path.string(), ec.message()));
+    };
+
+    const auto cleanupTemps = [&]() {
+        for (const auto& stagedRepo : staged)
+            removeTemp(stagedRepo.dir);
+        for (const auto& backup : backups)
+            removeTemp(backup.dir);
+    };
+
+    const auto abortTransition = [&](bool restore) {
+        if (restore) {
+            for (auto backup = backups.begin(); backup != backups.end();) {
+                if (restoreInstalledRepo(backup->name, backup->dir)) {
+                    ++backup;
+                    continue;
+                }
+
+                std::println(stderr, "\n{}", failureString("failed to restore repository {}. Backup preserved at {}", backup->name, backup->dir));
+                backup = backups.erase(backup);
+            }
+        }
+
+        cleanupTemps();
+        for (const auto& stagedRepo : staged)
+            failedRepos.emplace_back(stagedRepo.repo.name);
+    };
+
+    bool transitionInstalled = false;
+    if (sourceChange && !failedRepos.empty())
+        cleanupTemps();
+    else if (sourceChange) {
+        bool ready   = true;
+        bool mutated = false;
+
+        for (const auto& stagedRepo : staged) {
+            for (const auto& plugin : stagedRepo.repo.plugins) {
+                if (plugin.failed || std::filesystem::exists(plugin.filename))
+                    continue;
+
+                std::println(stderr, "\n{}", failureString("Plugin {} is missing its built output.", plugin.name));
+                ready = false;
+                break;
+            }
+
+            if (!ready)
+                break;
+        }
+
+        if (ready) {
+            for (const auto& stagedRepo : staged) {
+                const auto backupDir = std::format("{}backup-{}", getTempRoot(), stagedRepo.repo.name);
+                if (backupInstalledRepo(DataState::getDataStatePath() / stagedRepo.repo.name, backupDir)) {
+                    backups.emplace_back(SRepoBackup{.name = stagedRepo.repo.name, .dir = backupDir});
+                    continue;
+                }
+
+                ready = false;
+                break;
+            }
+        }
+
+        if (ready) {
+            for (const auto& stagedRepo : staged) {
+                mutated = true;
+                if (DataState::removePluginRepo(SPluginRepoIdentifier::fromName(stagedRepo.repo.name)) && DataState::addNewPluginRepo(stagedRepo.repo))
+                    continue;
+
+                ready = false;
+                break;
+            }
+        }
+
+        if (!ready)
+            abortTransition(mutated);
+        else
+            transitionInstalled = true;
+    }
+
     progress.m_iSteps++;
     progress.m_szCurrentMessage = "Updating global state...";
     progress.print();
 
-    if (failedRepos.empty()) {
+    if (sourceChange && transitionInstalled) {
         auto GLOBALSTATE               = DataState::getGlobalState();
         GLOBALSTATE.headersAbiCompiled = HLVER.abiHash;
-        DataState::updateGlobalState(GLOBALSTATE);
+        GLOBALSTATE.useSystemHeaders   = m_bSystemHeaders;
+        if (!DataState::updateGlobalState(GLOBALSTATE))
+            abortTransition(true);
+        else {
+            for (const auto& stagedRepo : staged) {
+                const bool skipped = std::ranges::any_of(stagedRepo.repo.plugins, [](const auto& plugin) { return plugin.failed; });
+                if (skipped)
+                    progress.printMessageAbove(statusString("!", Colors::YELLOW, "updated {}, but some plugins were skipped: they require a newer Hyprland", stagedRepo.repo.name));
+                else
+                    progress.printMessageAbove(successString("updated {}", stagedRepo.repo.name));
+            }
+            cleanupTemps();
+        }
+    } else if (!sourceChange && failedRepos.empty()) {
+        auto GLOBALSTATE               = DataState::getGlobalState();
+        GLOBALSTATE.headersAbiCompiled = HLVER.abiHash;
+        GLOBALSTATE.useSystemHeaders   = m_bSystemHeaders;
+        if (!DataState::updateGlobalState(GLOBALSTATE))
+            std::exit(1);
     }
 
     progress.m_iSteps++;
@@ -943,8 +1206,12 @@ bool CPluginManager::disablePlugin(const SPluginRepoIdentifier& identifier) {
 }
 
 ePluginLoadStateReturn CPluginManager::ensurePluginsLoadState(bool forceReload) {
-    if (headersValid() != HEADERS_OK) {
-        std::println(stderr, "\n{}", failureString("headers are not up-to-date, please run hyprpm update."));
+    const auto HEADERSTATE = headersValid();
+    if (HEADERSTATE != HEADERS_OK) {
+        if (m_bSystemHeaders)
+            std::println(stderr, "\n{}", headerError(HEADERSTATE));
+        else
+            std::println(stderr, "\n{}", failureString("headers are not up-to-date, please run hyprpm update."));
         return LOADSTATE_HEADERS_OUTDATED;
     }
 
@@ -1048,7 +1315,8 @@ bool CPluginManager::loadUnloadPlugin(const std::string& path, bool load) {
 
     if (state.headersAbiCompiled != HLVER.abiHash) {
         if (load)
-            std::println("{}", infoString("Running Hyprland version ({}) differs from plugin state ({}), please restart Hyprland.", HLVER.hash, state.headersAbiCompiled));
+            std::println(
+                "{}", infoString("Running Hyprland ABI ({}) differs from the ABI plugins were built for ({}), please restart Hyprland.", HLVER.abiHash, state.headersAbiCompiled));
         return false;
     }
 
@@ -1084,12 +1352,19 @@ void CPluginManager::notify(const eNotifyIcons icon, uint32_t color, int duratio
 }
 
 std::string CPluginManager::headerError(const eHeadersErrors err) {
+    if (m_bSystemHeaders && err == HEADERS_MISSING)
+        return failureString("System headers for Hyprland were not found.\n");
+
+    if (m_bSystemHeaders && (err == HEADERS_MISMATCHED || err == HEADERS_CORRUPTED || err == HEADERS_NOT_HYPRLAND))
+        return failureString("System headers do not match the installed Hyprland binary.\n");
+
     switch (err) {
         case HEADERS_CORRUPTED: return failureString("Headers corrupted. Please run hyprpm update to fix those.\n");
         case HEADERS_MISMATCHED: return failureString("Headers version mismatch. Please run hyprpm update to fix those.\n");
         case HEADERS_NOT_HYPRLAND: return failureString("It doesn't seem you are running on hyprland.\n");
         case HEADERS_MISSING: return failureString("Headers missing. Please run hyprpm update to fix those.\n");
         case HEADERS_ABI_MISMATCH: return failureString("ABI is mismatched. Please run hyprpm update to fix that.\n");
+        case HEADERS_MANAGED: return failureString("pkg-config resolved Hyprland headers inside the hyprpm cache.\n");
         case HEADERS_DUPLICATED: {
             return failureString("Headers duplicated!!! This is a very bad sign.\n"
                                  "This could be due to e.g. installing hyprland manually while a system package of hyprland is also installed.\n"
@@ -1108,6 +1383,7 @@ std::string CPluginManager::headerErrorShort(const eHeadersErrors err) {
         case HEADERS_NOT_HYPRLAND: return "Not running on Hyprland";
         case HEADERS_MISSING: return "Headers missing";
         case HEADERS_DUPLICATED: return "Headers duplicated";
+        case HEADERS_MANAGED: return "Headers resolved inside the hyprpm cache";
         default: break;
     }
     return "?";
@@ -1118,7 +1394,12 @@ bool CPluginManager::hasDeps() {
         return true; // dep check not needed if we are on nix
 
     bool                     hasAllDeps = true;
-    std::vector<std::string> deps       = {"cmake", "cpio", "hyprwayland-scanner", "pkg-config", "g++", "gcc", "git"};
+    std::vector<std::string> deps       = {"pkg-config", "g++", "gcc", "git"};
+    if (!m_bSystemHeaders) {
+        deps.emplace_back("cmake");
+        deps.emplace_back("cpio");
+        deps.emplace_back("hyprwayland-scanner");
+    }
 
     for (auto const& d : deps) {
         if (!execAndGet(std::format("command -v {}", d)).contains("/")) {
@@ -1147,8 +1428,13 @@ std::string CPluginManager::getPluginBuildEnv() {
 }
 
 const std::string& CPluginManager::getPkgConfigPath() {
-    static const auto str = std::format("{}/share/pkgconfig:$PKG_CONFIG_PATH", DataState::getHeadersPath());
-    return str;
+    if (m_bSystemHeaders) {
+        static const auto STR = std::string{"$PKG_CONFIG_PATH"};
+        return STR;
+    }
+
+    static const auto STR = std::format("{}/share/pkgconfig:$PKG_CONFIG_PATH", DataState::getHeadersPath());
+    return STR;
 }
 
 static std::expected<std::string, std::string> getNixDevelopFromPath(const std::string& argv0) {

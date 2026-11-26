@@ -24,6 +24,46 @@ static std::string getTempRoot() {
     return STR;
 }
 
+static bool stateError(const std::string& message) {
+    std::println("\n[ERR] {}", message);
+    return false;
+}
+
+bool DataState::isSafeRepoName(const std::string& name) {
+    if (name.empty() || name == "." || name == "..")
+        return false;
+
+    const std::filesystem::path asPath{name};
+    if (asPath.has_root_path() || asPath.has_parent_path() || asPath.filename() != name)
+        return false;
+
+    for (const char c : name) {
+        if (c == '/' || c == '\\' || c == '\0' || c == '`' || c == '$' || c == '(' || c == ')' || c == '\'' || c == '"')
+            return false;
+    }
+
+    return true;
+}
+
+bool DataState::containedInDirectory(const std::filesystem::path& root, const std::filesystem::path& candidate) {
+    std::error_code rootEc, candEc;
+    const auto      rootCanon = std::filesystem::weakly_canonical(root, rootEc);
+    const auto      candCanon = std::filesystem::weakly_canonical(candidate, candEc);
+    if (rootEc || candEc || rootCanon.empty() || candCanon.empty())
+        return false;
+
+    const auto rel = candCanon.lexically_relative(rootCanon);
+    if (rel.empty() || rel == ".")
+        return false;
+
+    for (const auto& part : rel) {
+        if (part == "..")
+            return false;
+    }
+
+    return true;
+}
+
 // write the state to a file
 static bool writeState(const std::string& str, const std::string& to) {
     // create temp file in a safe temp root
@@ -79,15 +119,18 @@ void DataState::ensureStateStoreExists() {
     }
 }
 
-void DataState::addNewPluginRepo(const SPluginRepository& repo) {
+bool DataState::addNewPluginRepo(const SPluginRepository& repo) {
     ensureStateStoreExists();
+
+    if (!isSafeRepoName(repo.name) || !containedInDirectory(getDataStatePath(), getDataStatePath() / repo.name))
+        return stateError("addNewPluginRepo: invalid repository name");
 
     const auto      PATH = getDataStatePath() / repo.name;
 
     std::error_code ec;
     if (!std::filesystem::exists(PATH, ec) || ec) {
         if (!NSys::root::createDirectory(PATH.string(), "755"))
-            Debug::die("addNewPluginRepo: failed to create cache dir");
+            return stateError("addNewPluginRepo: failed to create cache dir");
     }
     // clang-format off
     auto DATA = toml::table{
@@ -105,7 +148,7 @@ void DataState::addNewPluginRepo(const SPluginRepository& repo) {
         // copy .so to the good place and chmod 755
         if (std::filesystem::exists(p.filename)) {
             if (!NSys::root::install(p.filename, (PATH / filename).string(), "0755"))
-                Debug::die("addNewPluginRepo: failed to install so file");
+                return stateError("addNewPluginRepo: failed to install so file");
         }
 
         DATA.emplace(p.name, toml::table{
@@ -120,7 +163,9 @@ void DataState::addNewPluginRepo(const SPluginRepository& repo) {
     ss << DATA;
 
     if (!writeState(ss.str(), (PATH / "state.toml").string()))
-        Debug::die("{}", failureString("Failed to write plugin state"));
+        return stateError(failureString("Failed to write plugin state"));
+
+    return true;
 }
 
 bool DataState::pluginRepoExists(const SPluginRepoIdentifier& identifier) {
@@ -139,7 +184,7 @@ bool DataState::pluginRepoExists(const SPluginRepoIdentifier& identifier) {
     return false;
 }
 
-void DataState::removePluginRepo(const SPluginRepoIdentifier& identifier) {
+bool DataState::removePluginRepo(const SPluginRepoIdentifier& identifier) {
     ensureStateStoreExists();
 
     for (const auto& stateFile : getPluginStates()) {
@@ -159,18 +204,20 @@ void DataState::removePluginRepo(const SPluginRepoIdentifier& identifier) {
 
             const auto PATH = stateFile.parent_path().string();
 
-            if (!PATH.starts_with("/var/cache/hyprpm") || PATH.contains('\''))
-                return; // WTF?
+            if (PATH.contains('\'') || !containedInDirectory("/var/cache/hyprpm", stateFile.parent_path()))
+                return stateError("removePluginRepo: refused to remove repository");
 
             // scary!
             if (!NSys::root::removeRecursive(PATH))
-                Debug::die("removePluginRepo: failed to remove dir");
-            return;
+                return stateError("removePluginRepo: failed to remove dir");
+            return true;
         }
     }
+
+    return true;
 }
 
-void DataState::updateGlobalState(const SGlobalState& state) {
+bool DataState::updateGlobalState(const SGlobalState& state) {
     ensureStateStoreExists();
 
     const auto      PATH = getDataStatePath();
@@ -178,13 +225,14 @@ void DataState::updateGlobalState(const SGlobalState& state) {
     std::error_code ec;
     if (!std::filesystem::exists(PATH, ec) || ec) {
         if (!NSys::root::createDirectory(PATH.string(), "755"))
-            Debug::die("updateGlobalState: failed to create dir");
+            return stateError("updateGlobalState: failed to create dir");
     }
     // clang-format off
     auto DATA = toml::table{
         {"state", toml::table{
             {"hash", state.headersAbiCompiled},
-            {"dont_warn_install", state.dontWarnInstall}
+            {"dont_warn_install", state.dontWarnInstall},
+            {"system_headers", state.useSystemHeaders},
         }}
     };
     // clang-format on
@@ -193,7 +241,9 @@ void DataState::updateGlobalState(const SGlobalState& state) {
     ss << DATA;
 
     if (!writeState(ss.str(), (PATH / "state.toml").string()))
-        Debug::die("{}", failureString("Failed to write plugin state"));
+        return stateError(failureString("Failed to write plugin state"));
+
+    return true;
 }
 
 SGlobalState DataState::getGlobalState() {
@@ -210,6 +260,7 @@ SGlobalState DataState::getGlobalState() {
     SGlobalState state;
     state.headersAbiCompiled = DATA["state"]["hash"].value_or("");
     state.dontWarnInstall    = DATA["state"]["dont_warn_install"].value_or(false);
+    state.useSystemHeaders   = DATA["state"]["system_headers"].value_or(false);
 
     return state;
 }
