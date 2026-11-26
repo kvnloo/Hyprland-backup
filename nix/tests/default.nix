@@ -81,6 +81,10 @@ in
       exit_status, _out = machine.execute("su - alice -c 'hyprland_gtests 2>&1 | tee /tmp/gtestslog; exit ''${PIPESTATUS[0]}'")
       machine.execute(f'echo {exit_status} > /tmp/exit_status_gtests')
 
+      print("Running hyprpm gtests")
+      exit_status, _out = machine.execute("su - alice -c 'hyprpm_gtests 2>&1 | tee /tmp/hyprpmgtestslog; exit ''${PIPESTATUS[0]}'")
+      machine.execute(f'echo {exit_status} > /tmp/exit_status_hyprpm_gtests')
+
       # Print logs for visibility in CI
       _, out = machine.execute("cat /tmp/gtestslog")
       print(f"gtests log:\n{out}")
@@ -102,6 +106,8 @@ in
       machine.copy_from_machine("/tmp/hyprlog")
       machine.copy_from_machine("/tmp/exit_status")
       machine.copy_from_machine("/tmp/exit_status_gtests")
+      machine.copy_from_machine("/tmp/hyprpmgtestslog")
+      machine.copy_from_machine("/tmp/exit_status_hyprpm_gtests")
 
       # Finally - shutdown
       machine.shutdown()
