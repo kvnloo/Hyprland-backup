@@ -61,8 +61,9 @@ class CSeatGrab {
     void setCallback(std::function<void()> onEnd_);
     void clear();
 
-    bool m_keyboard = false;
-    bool m_pointer  = false;
+    bool m_keyboard           = false;
+    bool m_pointer            = false;
+    bool m_includeSubsurfaces = false;
 
   private:
     std::vector<WP<CWLSurfaceResource>> m_surfs;

@@ -877,7 +877,10 @@ void CSeatManager::resendEnterEvents() {
 }
 
 bool CSeatGrab::accepts(SP<CWLSurfaceResource> surf) {
-    return std::ranges::find(m_surfs, surf) != m_surfs.end();
+    if (!m_includeSubsurfaces)
+        return std::ranges::find(m_surfs, surf) != m_surfs.end();
+
+    return std::ranges::any_of(m_surfs, [&surf](const auto& root) { return surfaceInTree(root.lock(), surf); });
 }
 
 void CSeatGrab::add(SP<CWLSurfaceResource> surf) {
