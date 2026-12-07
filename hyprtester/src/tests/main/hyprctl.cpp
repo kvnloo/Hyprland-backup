@@ -388,7 +388,7 @@ TEST_CASE(hyprctlBindsJson) {
 
 TEST_CASE(hyprctlMonitorScales) {
     EXPECT_CONTAINS(getFromSocket("/monitors"), "availableScales: 0.25, ");
-    EXPECT(hyprctlJsonMatches("monitors", R"(any(.[]; .name == "HEADLESS-1" and (.availableScales | index(1.25) != null and all(.[]; type == "number"))))"), true);
+    EXPECT(hyprctlJsonMatches("monitors", R"(any(.[]; .name == "HEADLESS-2" and (.availableScales | index(1.25) != null and all(.[]; type == "number"))))"), true);
 }
 
 TEST_CASE(hyprctlWorkspaceJson) {
