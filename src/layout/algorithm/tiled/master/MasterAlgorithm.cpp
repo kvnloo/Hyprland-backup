@@ -418,7 +418,8 @@ void CMasterAlgorithm::resizeTarget(const Vector2D& Δ, SP<ITarget> target, eRec
             float resizeDiff;
             if (resizePrevNodes) {
                 std::for_each(std::next(REVNODEIT), m_masterNodesData.rend(), checkNodesLeft);
-                resizeDiff = -RESIZEDELTA;
+                // dragging an edge moves it the other way, a keyboard resize is a plain size delta
+                resizeDiff = NONE ? RESIZEDELTA : -RESIZEDELTA;
             } else {
                 std::for_each(std::next(NODEIT), m_masterNodesData.end(), checkNodesLeft);
                 resizeDiff = RESIZEDELTA;
