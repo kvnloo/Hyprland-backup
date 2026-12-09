@@ -1686,8 +1686,8 @@ Config::ErrorResult CScrollingAlgorithm::layoutMsg(const std::string_view& sv) {
         m_scrollingData->recalculate();
     }
 
-    else
-        return invalidArg("no such layoutmsg for scrolling");
+    else // binds are often shared between layouts, don't treat other layouts' messages as errors
+        return Config::configError("no such layoutmsg for scrolling", Config::eConfigErrorLevel::WARNING, Config::eConfigErrorCode::INVALID_ARGUMENT);
 
     return {};
 }
