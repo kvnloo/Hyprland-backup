@@ -334,7 +334,7 @@ bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow) {
 
 bool IHyprRenderer::shouldRenderMonitor(PHLMONITOR monitor) {
     static auto PDAMAGETRACKINGMODE = CConfigValue<Config::INTEGER>("debug:damage_tracking");
-    bool        hasChanged          = monitor->m_output->needsFrame || monitor->m_damage.hasChanged();
+    bool        hasChanged          = monitor->m_output->needsFrame || monitor->m_damage.hasChanged() || monitor->m_overlayDamage.hasChanged();
 
     if (!hasChanged && *PDAMAGETRACKINGMODE != DAMAGE_TRACKING_NONE && monitor->m_forceFullFrames == 0)
         return false;
@@ -1957,10 +1957,11 @@ bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMod
             }
             LOG(Log::TRACE, "Got overlay swapchain for {}, plane id={}", pMonitor->m_name, plane->id);
             pMonitor->m_state.updateSwapchain(plane->swapchain, true);
-            m_context.m_currentBuffer = plane->swapchain->next(&bufferAge);
+            m_context.m_currentBuffer            = plane->swapchain->next(&bufferAge);
+            m_context.m_overlaySwapchainAcquired = true;
             addPassElement(m_context, makeUnique<CClearPassElement>(CClearPassElement::SClearData{CHyprColor{0, 0, 0, 0}}));
         } else {
-            m_context.m_currentBuffer = pMonitor->m_output->swapchain->next(&bufferAge);
+            m_context.m_currentBuffer     = pMonitor->m_output->swapchain->next(&bufferAge);
             m_context.m_swapchainAcquired = true;
         }
 
@@ -1985,6 +1986,15 @@ bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMod
 
         if (pMonitor->needsACopyFB())
             damage.add(pMonitor->resources()->pendingMirrorFBDamage());
+    } else if (m_context.m_mode == RENDER_MODE_TO_OVERLAY) {
+        // same damage ring handling as the primary plane: the transaction takes the
+        // ring's current damage out and getBufferDamage() asks for everything the
+        // reused buffer still shows. the transaction is kept open in
+        // m_overlayTransaction instead of being committed here: commitOverlayRender
+        // (called after the pass ran) feeds the drawn damage back and commits, while
+        // abortOverlayRender rolls back if the render was aborted.
+        m_overlayTransaction.emplace(pMonitor->m_overlayDamage.beginTransaction());
+        damage = m_overlayTransaction->getBufferDamage(bufferAge);
     }
 
     const auto res = beginRenderInternal(m_context, pMonitor, damage, simple);
@@ -2008,12 +2018,46 @@ bool IHyprRenderer::beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMod
     return true;
 }
 
+void IHyprRenderer::commitOverlayRender(PHLMONITOR pMonitor, const CRegion& drawnDamage) {
+    if (!m_overlayTransaction)
+        return;
+
+    // the transaction holds the ring damage taken at begin time; putting it back
+    // into the ring's current set makes it part of the rotation below.
+    m_overlayTransaction->rollback();
+    m_overlayTransaction.reset();
+
+    // feed the damage the pass actually drew back into the ring. a reused buffer
+    // must be fully redrawn, and the pass only covers what was asked for.
+    pMonitor->m_overlayDamage.damage(drawnDamage);
+
+    // rotate current (taken + drawn) into the ring history
+    pMonitor->m_overlayDamage.rotate();
+}
+
+void IHyprRenderer::abortOverlayRender() {
+    if (!m_overlayTransaction)
+        return;
+
+    // the buffer was not submitted: put the taken damage back so the next frame retries
+    m_overlayTransaction->rollback();
+    m_overlayTransaction.reset();
+}
+
 void IHyprRenderer::abortRender() {
     if (!m_context.active())
         return;
 
+    abortOverlayRender();
+
     if (m_context.m_swapchainAcquired)
         m_context.m_data.pMonitor->m_output->swapchain->rollback();
+
+    if (m_context.m_overlaySwapchainAcquired) {
+        const auto plane = m_context.m_data.pMonitor->m_output->getOverlayPlane();
+        if (plane.has_value() && plane->swapchain)
+            plane->swapchain->rollback();
+    }
 
     finishRender();
 }
@@ -2389,7 +2433,7 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
 
     // needsFrame can be cleared by commits that didnt consume our damage like a
     // commit while a pageflip was in flight, so pending damage must keep the frame alive.
-    if (!pMonitor->m_output->needsFrame && pMonitor->m_forceFullFrames == 0 && !pMonitor->m_damage.hasChanged())
+    if (!pMonitor->m_output->needsFrame && pMonitor->m_forceFullFrames == 0 && !pMonitor->m_damage.hasChanged() && !pMonitor->m_overlayDamage.hasChanged())
         return;
 
     if (!pMonitor->m_commitCoordinator->canBeginFrame()) {
@@ -2416,10 +2460,16 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
         if (!beginRender(pMonitor, damage, RENDER_MODE_TO_OVERLAY)) {
             LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
             usingOverlay = false;
+        } else {
+            CBox renderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
+            renderWorkspace(m_context, pMonitor, pMonitor->m_activeWorkspace, NOW, renderBox, RL_OVERLAY);
+            const auto overlayResult = endRender();
+            // the overlay buffer was submitted: feed the damage the pass actually drew
+            // into the ring history, so a buffer reused a few frames later is fully
+            // redrawn. if endRender aborted instead, abortRender() rolled the taken
+            // damage back and the next frame retries.
+            commitOverlayRender(pMonitor, overlayResult.finalDamage);
         }
-        CBox renderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
-        renderWorkspace(m_context, pMonitor, pMonitor->m_activeWorkspace, NOW, renderBox, RL_OVERLAY);
-        endRender();
     } else {
         const auto& plane = pMonitor->m_output->getOverlayPlane();
         if (plane.has_value()) {

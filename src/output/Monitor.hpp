@@ -100,6 +100,7 @@ namespace Monitor {
 
         CMonitorState                  m_state;
         CDamageRing                    m_damage;
+        CDamageRing                    m_overlayDamage; // damage ring for the overlay plane swapchain, same coordinate space as the primary plane (transformed)
 
         SP<Aquamarine::IOutput>        m_output;
         float                          m_refreshRate     = 60; // Hz

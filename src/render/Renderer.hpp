@@ -290,6 +290,14 @@ namespace Render {
         // otherwise, it will be the one used.
         bool beginRender(PHLMONITOR pMonitor, CRegion& damage, eRenderMode mode = RENDER_MODE_NORMAL, SP<IHLBuffer> buffer = {}, SP<IFramebuffer> fb = nullptr, bool simple = false,
                          const SRenderOptions& options = {}, std::optional<Monitor::CDamageRing::CTransaction>* damageTransaction = nullptr);
+        // the overlay ring transaction is deferred until the render finished, so the damage actually
+        // drawn into the overlay buffer can be fed back into the ring before the commit
+        void commitOverlayRender(PHLMONITOR pMonitor, const CRegion& drawnDamage);
+        void abortOverlayRender();
+
+        // overlay ring transaction, opened by beginRender(RENDER_MODE_TO_OVERLAY) and closed by
+        // commitOverlayRender / abortOverlayRender once the pass has run
+        std::optional<Monitor::CDamageRing::CTransaction> m_overlayTransaction;
 
         virtual bool beginRenderInternal(CRenderContext& ctx, PHLMONITOR pMonitor, CRegion& damage, bool simple = false) {
             return false;

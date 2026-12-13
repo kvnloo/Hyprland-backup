@@ -155,6 +155,7 @@ void CMonitor::onConnect(bool noRule) {
 
         if (!event.presented) {
             m_damage.damageEntire();
+            m_overlayDamage.damageEntire();
             return;
         }
 
@@ -327,7 +328,10 @@ void CMonitor::onConnect(bool noRule) {
     if (!m_state.commit())
         LOG(Log::WARN, "state.commit() failed in CMonitor::onCommit");
 
+    // the overlay plane geometry is set in transformed space (see CHyprGLRenderer::endRender),
+    // so its damage ring lives in the same space as the primary plane's
     m_damage.setSize(m_transformedSize);
+    m_overlayDamage.setSize(m_transformedSize);
 
     LOG(Log::DEBUG, "Added new monitor with name {} at {:j0} with size {:j0}, pointer {:x}", m_name, m_position, m_pixelSize, rc<uintptr_t>(m_output.get()));
 
@@ -659,6 +663,7 @@ bool CMonitor::applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule) {
     updateMatrix();
 
     m_damage.setSize(m_transformedSize);
+    m_overlayDamage.setSize(m_transformedSize);
 
     setMirror(m_activeMonitorRule.m_mirrorOf);
 
@@ -1084,9 +1089,14 @@ void CMonitor::scheduleFrame(Aquamarine::IOutput::scheduleFrameReason reason) {
 void CMonitor::addDamage(const pixman_region32_t* rg) {
     if (m_cursorZoom->value() != 1.f && State::monitorState()->query().vec(Pointer::mgr()->untransformedPosition()).run() == m_self) {
         m_damage.damageEntire();
+        m_overlayDamage.damageEntire();
         scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_DAMAGE);
-    } else if (m_damage.damage(rg))
+    } else if (m_damage.damage(rg)) {
+        // the overlay plane composites the same monitor content, so damage on the
+        // primary plane has to show up on the overlay ring too, or its pass never draws
+        m_overlayDamage.damage(rg);
         scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_DAMAGE);
+    }
 }
 
 void CMonitor::addDamage(const CRegion& rg) {
@@ -1096,12 +1106,15 @@ void CMonitor::addDamage(const CRegion& rg) {
 void CMonitor::addDamage(const CBox& box) {
     if (m_cursorZoom->value() != 1.f && State::monitorState()->query().vec(Pointer::mgr()->untransformedPosition()).run() == m_self) {
         m_damage.damageEntire();
+        m_overlayDamage.damageEntire();
         scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_DAMAGE);
         return;
     }
 
-    if (m_damage.damage(box))
+    if (m_damage.damage(box)) {
+        m_overlayDamage.damage(box); // see addDamage(pixman_region32_t*): the overlay ring mirrors the primary ring
         scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_DAMAGE);
+    }
 }
 
 bool CMonitor::shouldSkipScheduleFrameOnMouseEvent() {
@@ -2193,6 +2206,7 @@ void CMonitor::handleDSleave() {
     m_drmFormat   = m_prevDrmFormat;
     m_blurFBDirty = true;
     m_damage.damageEntire();
+    m_overlayDamage.damageEntire();
 
     // if swapchain in DS is an 8-bit format whilst we are configured for 10-bit, we may see a visible flicker
     // when leaving DS. Update the swapchain format here before any further rendering to avoid that
