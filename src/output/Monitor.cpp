@@ -1752,7 +1752,7 @@ uint32_t CMonitor::isSolitaryBlocked(bool full) {
             return reasons;
     }
 
-    if (g_pSessionLockManager->isSessionLocked()) {
+    if (g_pSessionLockManager->isSessionLocked() || g_pSessionLockManager->blurFadingOut()) {
         reasons |= SC_LOCK;
         if (!full)
             return reasons;

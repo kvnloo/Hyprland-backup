@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../defines.hpp"
+#include "../helpers/AnimatedVariable.hpp"
 #include "../helpers/time/Timer.hpp"
 #include "../helpers/signal/Signal.hpp"
 #include "./eventLoop/EventLoopTimer.hpp"
@@ -68,8 +69,14 @@ class CSessionLockManager {
     void                    removeSessionLockSurface(SSessionLockSurface*);
 
     void                    onLockscreenRenderedOnMonitor(uint64_t id);
+    void                    onLockscreenSurfaceMapped();
 
     bool                    shallConsiderLockMissing();
+
+    float                   blurFadeProgress();
+    bool                    blurFadedIn();
+    bool                    blurFadingOut(); // unlocked, but the blur is still visible
+    bool                    lockscreenBlurEnabled();
 
     struct {
         CSignalT<> lock;
@@ -79,6 +86,9 @@ class CSessionLockManager {
   private:
     UP<SSessionLock> m_sessionLock;
 
+    // fades the lockscreen blur in and out. @ 1.F when locked.
+    PHLANIMVAR<float> m_blurFade;
+
     struct {
         CHyprSignalListener newLock;
     } m_listeners;
@@ -86,6 +96,7 @@ class CSessionLockManager {
     void onNewSessionLock(SP<CSessionLock> pWlrLock);
     void removeSendLockedTimer();
     void clearSessionLock();
+    void setBlurFadeGoal(float goal);
 };
 
 inline UP<CSessionLockManager> g_pSessionLockManager;
