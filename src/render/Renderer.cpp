@@ -2456,26 +2456,6 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
     CRegion    damage, finalDamage;
 
     bool       usingOverlay = shouldUseOverlay(pMonitor, pMonitor->m_activeWorkspace);
-    if (usingOverlay) {
-        if (!beginRender(pMonitor, damage, RENDER_MODE_TO_OVERLAY)) {
-            LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
-            usingOverlay = false;
-        } else {
-            CBox renderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
-            renderWorkspace(m_context, pMonitor, pMonitor->m_activeWorkspace, NOW, renderBox, RL_OVERLAY);
-            const auto overlayResult = endRender();
-            // the overlay buffer was submitted: feed the damage the pass actually drew
-            // into the ring history, so a buffer reused a few frames later is fully
-            // redrawn. if endRender aborted instead, abortRender() rolled the taken
-            // damage back and the next frame retries.
-            commitOverlayRender(pMonitor, overlayResult.finalDamage);
-        }
-    } else {
-        const auto& plane = pMonitor->m_output->getOverlayPlane();
-        if (plane.has_value()) {
-            pMonitor->m_output->state->setPlaneEnabled(plane->index, false);
-        }
-    }
 
     if (canAttemptDirectScanout) {
         handleFullscreenSettings(pMonitor);
@@ -2628,6 +2608,32 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
     const auto renderResult = endRender();
 
     TRACY_GPU_COLLECT;
+
+    if (usingOverlay) {
+        CRegion overlayDamage;
+        CBox    overlayRenderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
+        if (beginRender(pMonitor, overlayDamage, RENDER_MODE_TO_OVERLAY)) {
+            renderWorkspace(m_context, pMonitor, pMonitor->m_activeWorkspace, NOW, overlayRenderBox, RL_OVERLAY);
+            const auto overlayResult = endRender();
+            // the overlay buffer was submitted: feed the damage the pass actually drew
+            // into the ring history, so a buffer reused a few frames later is fully
+            // redrawn. if endRender aborted instead, abortRender() rolled the taken
+            // damage back and the next frame retries.
+            commitOverlayRender(pMonitor, overlayResult.finalDamage);
+        } else {
+            LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
+            // avoid stale content on the plane
+            const auto& plane = pMonitor->m_output->getOverlayPlane();
+            if (plane.has_value()) {
+                pMonitor->m_output->state->setPlaneEnabled(plane->index, false);
+            }
+        }
+    } else {
+        const auto& plane = pMonitor->m_output->getOverlayPlane();
+        if (plane.has_value()) {
+            pMonitor->m_output->state->setPlaneEnabled(plane->index, false);
+        }
+    }
 
     CRegion    frameDamage{renderResult.finalDamage};
 
