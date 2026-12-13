@@ -154,6 +154,7 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
         LOG(Log::TRACE, "renderer: Explicit sync unsupported, falling back to implicit in endRender");
 
         submitImplicitSync();
+        g_pHyprOpenGL->checkResetStatus();
 
         completedBuffers.clear(); // release all buffer refs and hope implicit sync works
         if (renderingDoneCallback)
@@ -163,6 +164,8 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
     }
 
     auto eglSync = createSyncFDManager();
+    g_pHyprOpenGL->checkResetStatus();
+
     if LIKELY (eglSync && eglSync->isValid()) {
         auto       completionFD      = eglSync->fd().duplicate();
         const bool asyncReleaseReady = completionFD.isValid() && attachSurfaceBufferReleaseFences(completedBuffers, eglSync->fd());
