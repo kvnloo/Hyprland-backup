@@ -1353,6 +1353,7 @@ void CHyprOpenGLImpl::passCMUniforms(WP<CShader> shader, const NColorManagement:
     shader->setUniformFloat(SHADER_BT1886_BLACK, settings.bt1886Black);
     shader->setUniformFloat(SHADER_DST_REF_LUMINANCE, settings.dstRefLuminance);
     shader->setUniformFloat(SHADER_MIRROR_SDR_WHITE, sc<float>(std::max(1, sdrMaxLuminance)));
+    shader->setUniformFloat(SHADER_MIRROR_SDR_BLACK, std::max(0.F, sdrMinLuminance));
     shader->setUniformInt(SHADER_MIRROR_TF, settings.mirrorTF);
     shader->setUniformFloat(SHADER_MAX_LUMINANCE, settings.maxLuminance);
     shader->setUniformFloat(SHADER_DST_MAX_LUMINANCE, settings.dstMaxLuminance);
