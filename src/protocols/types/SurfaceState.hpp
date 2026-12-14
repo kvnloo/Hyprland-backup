@@ -72,6 +72,7 @@ struct SSurfaceState {
             bool xwayland : 1;
             bool xdgPopup : 1;
             bool colorRepresentation : 1;
+            bool colorManagement : 1;
         } bits;
     } updated;
 
@@ -110,6 +111,9 @@ struct SSurfaceState {
 
     // color representation protocol surface state
     NColorManagement::SColorRepresentation colorRepresentation;
+
+    // color management protocol surface state, 0 when no image description is set
+    uint64_t imageDescriptionId = 0;
 
     // drm syncobj protocol surface state
     CDRMSyncPointState             acquire;
