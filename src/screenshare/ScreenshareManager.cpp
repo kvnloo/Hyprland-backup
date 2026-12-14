@@ -24,7 +24,7 @@ CScreenshareManager::CScreenshareManager() {
     ;
 }
 
-void CScreenshareManager::onOutputCommit(PHLMONITOR monitor, bool copyFBPrepared) {
+void CScreenshareManager::onOutputCommit(PHLMONITOR monitor, bool copyFBPrepared, bool newContent) {
     std::erase_if(m_sessions, [&](const WP<CScreenshareSession>& session) { return session.expired(); });
 
     // if no pending frames, and no sessions are sharing, then unblock ds
@@ -42,6 +42,9 @@ void CScreenshareManager::onOutputCommit(PHLMONITOR monitor, bool copyFBPrepared
             return;
 
         if (frame->m_session->monitor() != monitor)
+            return;
+
+        if (!newContent && !frame->m_isFirst)
             return;
 
         if (!copyFBPrepared && (frame->m_session->m_type == SHARE_MONITOR || frame->m_session->m_type == SHARE_REGION) && !frame->scanoutSource())
