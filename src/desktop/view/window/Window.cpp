@@ -1110,7 +1110,7 @@ SP<CWLSurfaceResource> CWindow::getSolitaryResource() const {
     if (!res->hasVisibleSubsurface())
         return res;
 
-    const auto TOP_SUBSURFACE = std::ranges::max_element(res->m_subsurfaces, {}, [](const auto& s) { return s->m_zIndex; });
+    const auto TOP_SUBSURFACE = std::ranges::max_element(res->m_subsurfaces, {}, [](const auto& s) { return s ? s->m_zIndex : 0; });
     if (TOP_SUBSURFACE != res->m_subsurfaces.end()) {
         if (TOP_SUBSURFACE->expired())
             return nullptr;

@@ -142,7 +142,6 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
         if (!plane.has_value()) {
             LOG(Log::ERR, "overlay: no overlay plane for {}", PMONITOR->m_name);
         } else {
-            LOG(Log::ERR, "overlay enabling {}", plane->index);
             PMONITOR->m_output->state->setPlaneEnabled(plane->index, true);
             PMONITOR->m_output->state->setPlaneBuffer(plane->index, m_context.m_currentBuffer);
             PMONITOR->m_output->state->setPlaneGeometry(plane->index, {0, 0, PMONITOR->m_transformedSize.x, PMONITOR->m_transformedSize.y});
