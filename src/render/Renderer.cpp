@@ -2046,7 +2046,7 @@ void IHyprRenderer::abortOverlayRender() {
 
 bool IHyprRenderer::renderOverlayPass(PHLMONITOR pMonitor, const Time::steady_tp& now) {
     CRegion overlayDamage;
-    CBox    overlayRenderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
+    CBox    overlayRenderBox = {0, 0, sc<int>(pMonitor->m_transformedSize.x), sc<int>(pMonitor->m_transformedSize.y)};
     if (!beginRender(pMonitor, overlayDamage, RENDER_MODE_TO_OVERLAY)) {
         LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
         // avoid stale content on the plane
