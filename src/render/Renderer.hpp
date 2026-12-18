@@ -294,12 +294,13 @@ namespace Render {
         // drawn into the overlay buffer can be fed back into the ring before the commit
         void commitOverlayRender(PHLMONITOR pMonitor, const CRegion& drawnDamage);
         void abortOverlayRender();
+        bool renderOverlayPass(PHLMONITOR pMonitor, const Time::steady_tp& now);
 
         // overlay ring transaction, opened by beginRender(RENDER_MODE_TO_OVERLAY) and closed by
         // commitOverlayRender / abortOverlayRender once the pass has run
         std::optional<Monitor::CDamageRing::CTransaction> m_overlayTransaction;
 
-        virtual bool beginRenderInternal(CRenderContext& ctx, PHLMONITOR pMonitor, CRegion& damage, bool simple = false) {
+        virtual bool                                      beginRenderInternal(CRenderContext& ctx, PHLMONITOR pMonitor, CRegion& damage, bool simple = false) {
             return false;
         };
         virtual bool beginFullFakeRenderInternal(CRenderContext& ctx, PHLMONITOR pMonitor, CRegion& damage, SP<IFramebuffer> fb, bool simple = false) {
@@ -320,7 +321,7 @@ namespace Render {
 
         void                 handleFullscreenSettings(PHLMONITOR pMonitor);
 
-        virtual bool                       shouldUseOverlay(PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, bool isSolitary = false);
+        virtual bool         shouldUseOverlay(PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, bool isSolitary = false);
 
         // old private:
         void arrangeLayerArray(PHLMONITOR, const std::vector<PHLLSREF>&, bool, CBox*);

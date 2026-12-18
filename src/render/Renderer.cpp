@@ -2044,6 +2044,25 @@ void IHyprRenderer::abortOverlayRender() {
     m_overlayTransaction.reset();
 }
 
+bool IHyprRenderer::renderOverlayPass(PHLMONITOR pMonitor, const Time::steady_tp& now) {
+    CRegion overlayDamage;
+    CBox    overlayRenderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
+    if (!beginRender(pMonitor, overlayDamage, RENDER_MODE_TO_OVERLAY)) {
+        LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
+        // avoid stale content on the plane
+        const auto& plane = pMonitor->m_output->getOverlayPlane();
+        if (plane.has_value()) {
+            pMonitor->m_output->state->setPlaneEnabled(plane->index, false);
+        }
+        return false;
+    }
+
+    renderWorkspace(m_context, pMonitor, pMonitor->m_activeWorkspace, now, overlayRenderBox, RL_OVERLAY);
+    const auto overlayResult = endRender();
+    commitOverlayRender(pMonitor, overlayResult.finalDamage);
+    return true;
+}
+
 void IHyprRenderer::abortRender() {
     if (!m_context.active())
         return;
@@ -2457,8 +2476,14 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
 
     bool       usingOverlay = shouldUseOverlay(pMonitor, pMonitor->m_activeWorkspace);
 
+    // direct scanout commits the whole output state (primary buffer + overlay plane state) in
+    // one atomic commit, so the overlay pass has to run BEFORE the attempt. a second commit
+    // after the DS flip would race the pending pageflip.
+    bool overlayPassDone = false;
     if (canAttemptDirectScanout) {
         handleFullscreenSettings(pMonitor);
+        if (usingOverlay && renderOverlayPass(pMonitor, NOW))
+            overlayPassDone = true;
         if (pMonitor->attemptDirectScanout()) {
             return;
         } else if (!pMonitor->m_lastScanout.expired() || pMonitor->m_directScanoutIsActive)
@@ -2610,24 +2635,10 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
     TRACY_GPU_COLLECT;
 
     if (usingOverlay) {
-        CRegion overlayDamage;
-        CBox    overlayRenderBox = {0, 0, sc<int>(pMonitor->m_pixelSize.x), sc<int>(pMonitor->m_pixelSize.y)};
-        if (beginRender(pMonitor, overlayDamage, RENDER_MODE_TO_OVERLAY)) {
-            renderWorkspace(m_context, pMonitor, pMonitor->m_activeWorkspace, NOW, overlayRenderBox, RL_OVERLAY);
-            const auto overlayResult = endRender();
-            // the overlay buffer was submitted: feed the damage the pass actually drew
-            // into the ring history, so a buffer reused a few frames later is fully
-            // redrawn. if endRender aborted instead, abortRender() rolled the taken
-            // damage back and the next frame retries.
-            commitOverlayRender(pMonitor, overlayResult.finalDamage);
-        } else {
-            LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
-            // avoid stale content on the plane
-            const auto& plane = pMonitor->m_output->getOverlayPlane();
-            if (plane.has_value()) {
-                pMonitor->m_output->state->setPlaneEnabled(plane->index, false);
-            }
-        }
+        // when the DS attempt already ran the overlay pass, its plane state is staged
+        // and only needs committing (or was rolled back if the pass failed); skip re-rendering
+        if (!overlayPassDone)
+            renderOverlayPass(pMonitor, NOW);
     } else {
         const auto& plane = pMonitor->m_output->getOverlayPlane();
         if (plane.has_value()) {

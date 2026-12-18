@@ -2058,15 +2058,16 @@ bool CMonitor::attemptDirectScanout() {
         PSURFACE->presentFeedback(Time::steadyNow(), m_self.lock());
         PROTO::presentation->tagQueued(m_self.lock(), 0, m_tearingState.activelyTearing, m_vrrActive);
 
-        const bool CURSORUPDATED = m_scanoutNeedsCursorUpdate;
-        if (m_scanoutNeedsCursorUpdate) {
+        const bool overlayStaged = m_output->state->state().committed & Aquamarine::COutputState::AQ_OUTPUT_STATE_PLANE_STATE;
+        const bool CURSORUPDATED = m_scanoutNeedsCursorUpdate || overlayStaged;
+        if (CURSORUPDATED) {
             if (!m_output->test()) {
-                LOG(Log::TRACE, "attemptDirectScanout: failed basic test on cursor update");
+                LOG(Log::TRACE, "attemptDirectScanout: failed basic test on cursor/overlay update");
                 return false;
             }
 
             if (!m_output->commit()) {
-                LOG(Log::TRACE, "attemptDirectScanout: failed to commit cursor update");
+                LOG(Log::TRACE, "attemptDirectScanout: failed to commit cursor/overlay update");
                 m_lastScanout.reset();
                 return false;
             }
