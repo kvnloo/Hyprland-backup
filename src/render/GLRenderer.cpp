@@ -153,7 +153,7 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
         }
 
         mergeSurfaceBufferUses(m_pendingBufferUses, m_context.m_usedAsyncBuffers);
-        std::exchange(m_pendingBufferUses, {}).clear(); // no fences for the overlay plane, just drop the refs
+        submitBufferUses(std::exchange(m_pendingBufferUses, {}), {}, {});
         finishRender();
         finished = true;
         return result;
