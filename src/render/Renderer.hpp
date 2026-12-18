@@ -294,7 +294,7 @@ namespace Render {
         // drawn into the overlay buffer can be fed back into the ring before the commit
         void commitOverlayRender(PHLMONITOR pMonitor, const CRegion& drawnDamage);
         void abortOverlayRender();
-        bool renderOverlayPass(PHLMONITOR pMonitor, const Time::steady_tp& now);
+        bool renderOverlayPass(PHLMONITOR pMonitor, const Time::steady_tp& now, const SRenderOptions& options = {});
 
         // overlay ring transaction, opened by beginRender(RENDER_MODE_TO_OVERLAY) and closed by
         // commitOverlayRender / abortOverlayRender once the pass has run

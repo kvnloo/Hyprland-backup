@@ -2044,10 +2044,10 @@ void IHyprRenderer::abortOverlayRender() {
     m_overlayTransaction.reset();
 }
 
-bool IHyprRenderer::renderOverlayPass(PHLMONITOR pMonitor, const Time::steady_tp& now) {
+bool IHyprRenderer::renderOverlayPass(PHLMONITOR pMonitor, const Time::steady_tp& now, const SRenderOptions& options) {
     CRegion overlayDamage;
     CBox    overlayRenderBox = {0, 0, sc<int>(pMonitor->m_transformedSize.x), sc<int>(pMonitor->m_transformedSize.y)};
-    if (!beginRender(pMonitor, overlayDamage, RENDER_MODE_TO_OVERLAY)) {
+    if (!beginRender(pMonitor, overlayDamage, RENDER_MODE_TO_OVERLAY, {}, nullptr, false, options)) {
         LOG(Log::ERR, "renderer: couldn't beginRender() to overlay!");
         // avoid stale content on the plane
         const auto& plane = pMonitor->m_output->getOverlayPlane();
@@ -2476,13 +2476,42 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
 
     bool       usingOverlay = shouldUseOverlay(pMonitor, pMonitor->m_activeWorkspace);
 
+    // read after frameTick(), which can change the zoom
+    const float ZOOMFACTOR = pMonitor->m_cursorZoom->value();
+
+    auto&       zoomLocked = pMonitor->m_zoomController.m_softwareCursorLocked;
+    if (zoomLocked && ZOOMFACTOR == 1.f) {
+        Pointer::mgr()->unlockSoftwareForMonitor(pMonitor);
+        zoomLocked = false;
+    } else if (!zoomLocked && ZOOMFACTOR != 1.f) {
+        Pointer::mgr()->lockSoftwareForMonitor(pMonitor);
+        zoomLocked = true;
+    }
+
+    SRenderOptions renderOptions;
+    renderOptions.mouseZoomFactor = Monitor::CMonitorZoomController::zoomFactor(ZOOMFACTOR, pMonitor->m_zoomAnimProgress->value(),
+                                                                                pMonitor == State::monitorState()->query().vec(Pointer::mgr()->untransformedPosition()).run());
+
+    if (pMonitor->m_zoomAnimProgress->value() != 1) {
+        renderOptions.mouseZoomUseMouse  = false;
+        renderOptions.useNearestNeighbor = false;
+    }
+
+    // has to go through the damage ring, otherwise older buffers will keep the previous zoom
+    if (pMonitor->m_zoomController.shouldDamageEntire(renderOptions.mouseZoomFactor)) {
+        pMonitor->m_damage.damageEntire();
+        // the overlay pass renders with the same zoom options, so a zoom change
+        // has to redraw the overlay plane too
+        pMonitor->m_overlayDamage.damageEntire();
+    }
+
     // direct scanout commits the whole output state (primary buffer + overlay plane state) in
     // one atomic commit, so the overlay pass has to run BEFORE the attempt. a second commit
     // after the DS flip would race the pending pageflip.
     bool overlayPassDone = false;
     if (canAttemptDirectScanout) {
         handleFullscreenSettings(pMonitor);
-        if (usingOverlay && renderOverlayPass(pMonitor, NOW))
+        if (usingOverlay && renderOverlayPass(pMonitor, NOW, renderOptions))
             overlayPassDone = true;
         if (pMonitor->attemptDirectScanout()) {
             return;
@@ -2513,31 +2542,6 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
     // potentially can save on resources.
 
     TRACY_GPU_ZONE("Render");
-
-    // read after frameTick(), which can change the zoom
-    const float ZOOMFACTOR = pMonitor->m_cursorZoom->value();
-
-    auto&       zoomLocked = pMonitor->m_zoomController.m_softwareCursorLocked;
-    if (zoomLocked && ZOOMFACTOR == 1.f) {
-        Pointer::mgr()->unlockSoftwareForMonitor(pMonitor);
-        zoomLocked = false;
-    } else if (!zoomLocked && ZOOMFACTOR != 1.f) {
-        Pointer::mgr()->lockSoftwareForMonitor(pMonitor);
-        zoomLocked = true;
-    }
-
-    SRenderOptions renderOptions;
-    renderOptions.mouseZoomFactor = Monitor::CMonitorZoomController::zoomFactor(ZOOMFACTOR, pMonitor->m_zoomAnimProgress->value(),
-                                                                                pMonitor == State::monitorState()->query().vec(Pointer::mgr()->untransformedPosition()).run());
-
-    if (pMonitor->m_zoomAnimProgress->value() != 1) {
-        renderOptions.mouseZoomUseMouse  = false;
-        renderOptions.useNearestNeighbor = false;
-    }
-
-    // has to go through the damage ring, otherwise older buffers will keep the previous zoom
-    if (pMonitor->m_zoomController.shouldDamageEntire(renderOptions.mouseZoomFactor))
-        pMonitor->m_damage.damageEntire();
 
     std::optional<Monitor::CDamageRing::CTransaction> damageTransaction;
     if (!beginRender(pMonitor, damage, RENDER_MODE_NORMAL, {}, nullptr, false, renderOptions, &damageTransaction)) {
@@ -2638,7 +2642,7 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
         // when the DS attempt already ran the overlay pass, its plane state is staged
         // and only needs committing (or was rolled back if the pass failed); skip re-rendering
         if (!overlayPassDone)
-            renderOverlayPass(pMonitor, NOW);
+            renderOverlayPass(pMonitor, NOW, renderOptions);
     } else {
         const auto& plane = pMonitor->m_output->getOverlayPlane();
         if (plane.has_value()) {
