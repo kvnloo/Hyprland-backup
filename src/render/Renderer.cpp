@@ -347,10 +347,10 @@ bool IHyprRenderer::shouldRenderMonitor(PHLMONITOR monitor) {
  */
 bool IHyprRenderer::shouldUseOverlay(PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, bool isSolitary) {
     static auto POVER = CConfigValue<Config::INTEGER>("render:use_overlay_plane");
-    if (*POVER < 2)
-        return *POVER;
+    if (!*POVER || Screenshare::mgr()->isOutputBeingSSd(pMonitor))
+        return false;
 
-    return isSolitary || !pMonitor->m_solitaryClient.expired();
+    return *POVER == 1 || isSolitary || !pMonitor->m_solitaryClient.expired();
 }
 
 bool IHyprRenderer::shouldRenderWindowInScene(PHLWINDOW window, PHLMONITOR monitor, PHLWORKSPACE workspace, eSceneMode mode) {
