@@ -867,18 +867,31 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
     if LIKELY (ctx.m_gl.offloadedFramebuffer) {
         ctx.m_data.damage = ctx.m_data.finalDamage;
         if UNLIKELY (ctx.m_mode != RENDER_MODE_NORMAL) {
-            const auto TARGET_SIZE = ctx.m_data.outFB->m_size;
-            const auto TEXTURE     = ctx.m_data.currentFB->getTexture();
+            const auto TEXTURE = ctx.m_data.currentFB->getTexture();
+            CBox       targetBox;
 
             Render::renderer()->bindFB(ctx, ctx.m_data.outFB);
-            ctx.m_data.fbSize = TARGET_SIZE;
-            Render::renderer()->setProjectionType(ctx, RPT_EXPORT);
-            ctx.m_data.transformDamage = false;
-            ctx.m_data.damage          = CRegion{0, 0, TARGET_SIZE.x, TARGET_SIZE.y};
-            setViewport(0, 0, TARGET_SIZE.x, TARGET_SIZE.y);
+
+            if (ctx.m_mode == RENDER_MODE_TO_OVERLAY) {
+                Render::renderer()->setProjectionType(ctx, RPT_OUTPUT);
+                ctx.m_data.transformDamage = true;
+                setViewport(0, 0, PMONITOR->m_pixelSize.x, PMONITOR->m_pixelSize.y);
+
+                targetBox = CBox{{}, PMONITOR->m_transformedSize};
+            } else {
+                const auto TARGET_SIZE = ctx.m_data.outFB->m_size;
+
+                ctx.m_data.fbSize = TARGET_SIZE;
+                Render::renderer()->setProjectionType(ctx, RPT_EXPORT);
+                ctx.m_data.transformDamage = false;
+                ctx.m_data.damage          = CRegion{0, 0, TARGET_SIZE.x, TARGET_SIZE.y};
+                setViewport(0, 0, TARGET_SIZE.x, TARGET_SIZE.y);
+
+                targetBox = CBox{{}, TARGET_SIZE};
+            }
 
             blend(false);
-            renderTexturePrimitive(ctx, TEXTURE, CBox{{}, TARGET_SIZE});
+            renderTexturePrimitive(ctx, TEXTURE, targetBox);
             blend(true);
         } else {
             CBox monbox = {0, 0, m_renderData.pMonitor->m_transformedSize.x, m_renderData.pMonitor->m_transformedSize.y};
