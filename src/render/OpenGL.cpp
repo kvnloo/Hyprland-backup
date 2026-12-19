@@ -853,6 +853,21 @@ bool CHyprOpenGLImpl::begin(CRenderContext& ctx, PHLMONITOR pMonitor, const CReg
     return true;
 }
 
+bool CHyprOpenGLImpl::overlayNeedsCM(CRenderContext& ctx) {
+    static const auto PENABLECM = CConfigValue<Config::BOOL>("render:cm_enabled");
+
+    const auto&       PMONITOR = ctx.m_data.pMonitor;
+    if (!*PENABLECM || !m_cmSupported || !PMONITOR || !ctx.m_data.mainFB)
+        return false;
+
+    if (PMONITOR->doesNoShaderCM())
+        return false;
+
+    const auto& SOURCE = ctx.m_data.mainFB->imageDescription();
+
+    return SOURCE && SOURCE->needsCM(PMONITOR->m_imageDescription);
+}
+
 void CHyprOpenGLImpl::end(CRenderContext& ctx) {
     static auto PZOOMDISABLEAA = CConfigValue<Config::BOOL>("cursor:zoom_disable_aa");
     auto&       m_renderData   = ctx.m_data;
@@ -868,16 +883,19 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
         ctx.m_data.damage = ctx.m_data.finalDamage;
         if UNLIKELY (ctx.m_mode != RENDER_MODE_NORMAL) {
             const auto TEXTURE = ctx.m_data.currentFB->getTexture();
-            CBox       targetBox;
 
             Render::renderer()->bindFB(ctx, ctx.m_data.outFB);
 
+            blend(false);
             if (ctx.m_mode == RENDER_MODE_TO_OVERLAY) {
                 Render::renderer()->setProjectionType(ctx, RPT_OUTPUT);
                 ctx.m_data.transformDamage = true;
                 setViewport(0, 0, PMONITOR->m_pixelSize.x, PMONITOR->m_pixelSize.y);
 
-                targetBox = CBox{{}, PMONITOR->m_transformedSize};
+                if (overlayNeedsCM(ctx))
+                    renderTexture(ctx, TEXTURE, CBox{{}, PMONITOR->m_transformedSize}, {.finalMonitorCM = true, .keepAlpha = true});
+                else
+                    renderTexturePrimitive(ctx, TEXTURE, CBox{{}, PMONITOR->m_transformedSize});
             } else {
                 const auto TARGET_SIZE = ctx.m_data.outFB->m_size;
 
@@ -887,11 +905,8 @@ void CHyprOpenGLImpl::end(CRenderContext& ctx) {
                 ctx.m_data.damage          = CRegion{0, 0, TARGET_SIZE.x, TARGET_SIZE.y};
                 setViewport(0, 0, TARGET_SIZE.x, TARGET_SIZE.y);
 
-                targetBox = CBox{{}, TARGET_SIZE};
+                renderTexturePrimitive(ctx, TEXTURE, CBox{{}, TARGET_SIZE});
             }
-
-            blend(false);
-            renderTexturePrimitive(ctx, TEXTURE, targetBox);
             blend(true);
         } else {
             CBox monbox = {0, 0, m_renderData.pMonitor->m_transformedSize.x, m_renderData.pMonitor->m_transformedSize.y};
@@ -1521,7 +1536,7 @@ WP<CShader> CHyprOpenGLImpl::renderToFBInternal(CRenderContext& ctx, SP<ITexture
         default: RASSERT(false, "tex->m_iTarget unsupported!");
     }
 
-    if (data.finalMonitorCM || (ctx.m_data.currentWindow && ctx.m_data.currentWindow->m_ruleApplicator->RGBX().valueOrDefault()))
+    if ((data.finalMonitorCM && !data.keepAlpha) || (ctx.m_data.currentWindow && ctx.m_data.currentWindow->m_ruleApplicator->RGBX().valueOrDefault()))
         shaderFeatures &= ~SH_FEAT_RGBA;
 
     const auto surface                       = ctx.m_data.surface;
