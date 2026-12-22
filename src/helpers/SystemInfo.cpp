@@ -8,6 +8,7 @@
 #include "../render/OpenGL.hpp"
 #include "../config/ConfigManager.hpp"
 #include "../state/MonitorState.hpp"
+#include "../core/Display.hpp"
 
 #include <hyprutils/string/String.hpp>
 
@@ -31,7 +32,7 @@ static void trimTrailingComma(std::string& str) {
 std::string SystemInfo::getStatus(eOutputFormat fmt) {
     Aquamarine::eBackendType backendType = Aquamarine::eBackendType::AQ_BACKEND_NULL;
 
-    for (const auto& i : Core::compositor()->m_aqBackend->getImplementations()) {
+    for (const auto& i : Core::display()->m_aqBackend->getImplementations()) {
         if (i->type() == Aquamarine::eBackendType::AQ_BACKEND_NULL || i->type() == Aquamarine::eBackendType::AQ_BACKEND_HEADLESS)
             continue;
 
@@ -235,7 +236,7 @@ std::string SystemInfo::getSystemInfo() {
     }
 
     if (Core::compositor()) {
-        result += std::format("\nBackend: {}", Core::compositor()->m_aqBackend->hasSession() ? "drm" : "sessionless");
+        result += std::format("\nBackend: {}", Core::display()->m_aqBackend->hasSession() ? "drm" : "sessionless");
 
         result += "\n\nMonitor info:";
 

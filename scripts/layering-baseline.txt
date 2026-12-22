@@ -129,6 +129,7 @@ src/helpers/AsyncDialogBox.cpp -> src/eventLoop/EventLoopManager.hpp
 src/helpers/MainLoopExecutor.cpp -> src/eventLoop/EventLoopManager.hpp
 src/helpers/SystemInfo.cpp -> src/Compositor.hpp
 src/helpers/SystemInfo.cpp -> src/config/ConfigManager.hpp
+src/helpers/SystemInfo.cpp -> src/core/Display.hpp
 src/helpers/SystemInfo.cpp -> src/plugins/PluginAPI.hpp
 src/helpers/SystemInfo.cpp -> src/plugins/PluginSystem.hpp
 src/helpers/SystemInfo.cpp -> src/render/OpenGL.hpp
